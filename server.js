@@ -2,12 +2,12 @@ const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
 
-const authRoutes = require('./routes/authRoutes');
-const produtosRoutes = require('./routes/produtosRoutes');
-const estoqueRoutes = require('./routes/estoqueRoutes');
-const vendasRoutes = require('./routes/vendasRoutes');
-const clientesRoutes = require('./routes/clientesRoutes');
-const torneiosRoutes = require('./routes/torneiosRoutes');
+const authRoutes = require('./authRoutes');
+const produtosRoutes = require('./produtosRoutes');
+const estoqueRoutes = require('./estoqueRoutes');
+const vendasRoutes = require('./vendasRoutes');
+const clientesRoutes = require('./clientesRoutes');
+const torneiosRoutes = require('./torneiosRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
