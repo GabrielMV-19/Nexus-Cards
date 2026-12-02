@@ -1,0 +1,1901 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexus Manager & Loja Online — Nexus Cards</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { background-color: #020617; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useCallback } = React;
+
+    const API_URL = "https://nexus-cards.onrender.com/api";
+
+    const QUICK_STAFF = [
+      { id: 1, nome: "Amanda Pires Cardoso", email: "diretoria@nexuscards.com.br", senha: "123", perfil: "Diretoria" },
+      { id: 2, nome: "Gabriel Morais Veras", email: "vendas@nexuscards.com.br", senha: "123", perfil: "Vendas" },
+      { id: 3, nome: "Daniel Sae Yoon Kim", email: "estoque@nexuscards.com.br", senha: "123", perfil: "Estoque" },
+      { id: 4, nome: "Leo", email: "eventos@nexuscards.com.br", senha: "123", perfil: "Eventos" },
+    ];
+
+    const QUICK_CLIENTS = [
+      { id: 1, nome: "Lucas Ferreira Mendes", email: "lucas.mendes@email.com", jogo_favorito: "Magic: The Gathering" },
+      { id: 2, nome: "Mariana Costa Oliveira", email: "mari.costa@email.com", jogo_favorito: "Pokémon TCG" },
+      { id: 3, nome: "Rafael Santos Rocha", email: "rafael.rocha@email.com", jogo_favorito: "Yu-Gi-Oh!" },
+    ];
+
+    const PERMISSIONS = {
+      Diretoria: ["dashboard", "pdv", "produtos", "estoque", "clientes", "torneios"],
+      Vendas: ["dashboard", "pdv", "produtos", "clientes"],
+      Estoque: ["dashboard", "produtos", "estoque"],
+      Eventos: ["dashboard", "clientes", "torneios"],
+    };
+
+    const formatBRL = (val) => Number(val || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+    const formatDateTime = (iso) => {
+      if (!iso) return "-";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      return d.toLocaleDateString("pt-BR") + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    };
+
+    // Máscaras automáticas de CPF e Telefone Brasileiro
+    const maskCPF = (value) => {
+      return value
+        .replace(/\D/g, "")
+        .slice(0, 11)
+        .replace(/(\d{3})(\d)/, "$1.$2")
+        .replace(/(\d{3})(\d)/, "$1.$2")
+        .replace(/(\d{3})(\d{1,2})$/, "$1-$2");
+    };
+
+    const maskPhone = (value) => {
+      const digits = value.replace(/\D/g, "").slice(0, 11);
+      if (digits.length <= 10) {
+        return digits
+          .replace(/(\d{2})(\d)/, "($1) $2")
+          .replace(/(\d{4})(\d)/, "$1-$2");
+      }
+      return digits
+        .replace(/(\d{2})(\d)/, "($1) $2")
+        .replace(/(\d{5})(\d)/, "$1-$2");
+    };
+
+    // Validação matemática completa dos dígitos verificadores do CPF
+    const isValidCPF = (cpf) => {
+      const digits = (cpf || "").replace(/\D/g, "");
+      if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
+      let sum = 0;
+      for (let i = 0; i < 9; i++) sum += parseInt(digits[i], 10) * (10 - i);
+      let rev = 11 - (sum % 11);
+      if (rev >= 10) rev = 0;
+      if (rev !== parseInt(digits[9], 10)) return false;
+      sum = 0;
+      for (let i = 0; i < 10; i++) sum += parseInt(digits[i], 10) * (11 - i);
+      rev = 11 - (sum % 11);
+      if (rev >= 10) rev = 0;
+      return rev === parseInt(digits[10], 10);
+    };
+
+    const getLocalMinDateTime = () => {
+      const now = new Date();
+      now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+      return now.toISOString().slice(0, 16);
+    };
+
+    function App() {
+      const [apiOnline, setApiOnline] = useState(null);
+      const [token, setToken] = useState(() => sessionStorage.getItem("nexus_token") || null);
+      const [currentUser, setCurrentUser] = useState(() => {
+        try { return JSON.parse(sessionStorage.getItem("nexus_user") || "null"); } catch { return null; }
+      });
+      const [currentClient, setCurrentClient] = useState(() => {
+        try { return JSON.parse(sessionStorage.getItem("nexus_client") || "null"); } catch { return null; }
+      });
+      const [submitting, setSubmitting] = useState(false);
+      const [selectedTourneyClient, setSelectedTourneyClient] = useState({});
+      const [expandedSaleId, setExpandedSaleId] = useState(null);
+
+      // Tela de Login
+      const [loginMode, setLoginMode] = useState("cliente");
+      const [loginEmail, setLoginEmail] = useState("diretoria@nexuscards.com.br");
+      const [loginPass, setLoginPass] = useState("123");
+      const [clientLoginEmail, setClientLoginEmail] = useState("lucas.mendes@email.com");
+      const [showRegisterClient, setShowRegisterClient] = useState(false);
+      const [newClientForm, setNewClientForm] = useState({
+        nome: "", cpf: "", telefone: "", email: "", jogo_favorito: "Magic: The Gathering"
+      });
+
+      const [loginError, setLoginError] = useState("");
+      const [loading, setLoading] = useState(false);
+
+      const [activeTab, setActiveTab] = useState("dashboard");
+      const [clientTab, setClientTab] = useState("loja");
+      const [toast, setToast] = useState(null);
+
+      // Dados vindos do PostgreSQL
+      const [products, setProducts] = useState([]);
+      const [clients, setClients] = useState([]);
+      const [movements, setMovements] = useState([]);
+      const [sales, setSales] = useState([]);
+      const [tournaments, setTournaments] = useState([]);
+
+      // Modais Administrativos
+      const [showProdModal, setShowProdModal] = useState(false);
+      const [editingProd, setEditingProd] = useState(null);
+      const [prodForm, setProdForm] = useState({
+        categoria: "Carta Avulsa", jogo: "Magic: The Gathering", nome: "", sku: "",
+        colecao: "", conservacao: "NM - Near Mint", preco: "", estoque: "1", estoque_minimo: "2"
+      });
+
+      const [showEntryModal, setShowEntryModal] = useState(false);
+      const [entryForm, setEntryForm] = useState({ produto_id: "", quantidade: "1", motivo: "Reposição de Estoque" });
+
+      const [showClientModal, setShowClientModal] = useState(false);
+      const [clientForm, setClientForm] = useState({ nome: "", cpf: "", telefone: "", email: "", jogo_favorito: "Magic: The Gathering" });
+
+      const [showTourneyModal, setShowTourneyModal] = useState(false);
+      const [tourneyForm, setTourneyForm] = useState({ nome: "", jogo: "Magic: The Gathering", data_evento: "", taxa_inscricao: "30", vagas_max: "16" });
+
+      // PDV / Loja & Filtros
+      const [cart, setCart] = useState([]);
+      const [saleCanal, setSaleCanal] = useState("Loja Física");
+      const [saleClientId, setSaleClientId] = useState("1");
+      const [searchProd, setSearchProd] = useState("");
+      const [filterGame, setFilterGame] = useState("TODOS");
+      const [searchClient, setSearchClient] = useState("");
+      const [showFullCpf, setShowFullCpf] = useState(false);
+
+      const notify = (msg, type = "success") => {
+        setToast({ msg, type });
+        setTimeout(() => setToast(null), 4000);
+      };
+
+      const checkHealth = useCallback(async () => {
+        try {
+          const res = await fetch(`${API_URL}/health`);
+          setApiOnline(res.ok);
+        } catch {
+          setApiOnline(false);
+        }
+      }, []);
+
+      useEffect(() => {
+        checkHealth();
+        const timer = setInterval(checkHealth, 10000);
+        return () => clearInterval(timer);
+      }, [checkHealth]);
+
+      useEffect(() => {
+        if (token && currentUser) {
+          sessionStorage.setItem("nexus_token", token);
+          sessionStorage.setItem("nexus_user", JSON.stringify(currentUser));
+          sessionStorage.removeItem("nexus_client");
+        } else if (token && currentClient) {
+          sessionStorage.setItem("nexus_token", token);
+          sessionStorage.setItem("nexus_client", JSON.stringify(currentClient));
+          sessionStorage.removeItem("nexus_user");
+        } else {
+          sessionStorage.removeItem("nexus_token");
+          sessionStorage.removeItem("nexus_user");
+          sessionStorage.removeItem("nexus_client");
+        }
+      }, [token, currentUser, currentClient]);
+
+      const apiFetch = useCallback(async (endpoint, options = {}, customToken = null) => {
+        const activeToken = customToken || token;
+        const res = await fetch(`${API_URL}${endpoint}`, {
+          ...options,
+          headers: {
+            "Content-Type": "application/json",
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+            ...(options.headers || {})
+          }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.erro || `Erro HTTP ${res.status}`);
+        }
+        return data;
+      }, [token]);
+
+      const loadAllData = useCallback(async (userObj, userToken, revelarCpf = false, isClientSession = false) => {
+        if (!userToken) return;
+        try {
+          const prodData = await apiFetch("/produtos", {}, userToken);
+          setProducts(prodData);
+
+          if (isClientSession) {
+            const [cliData, salesData, tourneyData] = await Promise.all([
+              apiFetch("/clientes?revelar=false", {}, userToken),
+              apiFetch("/vendas", {}, userToken),
+              apiFetch("/torneios", {}, userToken)
+            ]);
+            setClients(cliData);
+            setSales(salesData);
+            setTournaments(tourneyData);
+            return;
+          }
+
+          const perms = PERMISSIONS[userObj.perfil] || [];
+          if (perms.includes("clientes")) {
+            setClients(await apiFetch(`/clientes?revelar=${revelarCpf}`, {}, userToken));
+          } else {
+            setClients([]);
+          }
+          if (perms.includes("estoque")) {
+            setMovements(await apiFetch("/estoque/movimentacoes", {}, userToken));
+          } else {
+            setMovements([]);
+          }
+          if (perms.includes("pdv")) {
+            setSales(await apiFetch("/vendas", {}, userToken));
+          } else {
+            setSales([]);
+          }
+          if (perms.includes("torneios")) {
+            setTournaments(await apiFetch("/torneios", {}, userToken));
+          } else {
+            setTournaments([]);
+          }
+        } catch (err) {
+          if (err.message.includes("Sessão inválida") || err.message.includes("401")) {
+            setToken(null);
+            setCurrentUser(null);
+            setCurrentClient(null);
+            notify("Sessão expirada. Faça login novamente.", "error");
+          } else {
+            notify("Erro ao sincronizar com PostgreSQL: " + err.message, "error");
+          }
+        }
+      }, [apiFetch]);
+
+      useEffect(() => {
+        if (token && currentUser) {
+          loadAllData(currentUser, token, false, false);
+        } else if (token && currentClient) {
+          loadAllData(null, token, false, true);
+        }
+      }, []);
+
+      // --- LOGIN EQUIPE INTERNA ---
+      const executeStaffLogin = async (email, senha) => {
+        setLoading(true);
+        setLoginError("");
+        try {
+          const res = await fetch(`${API_URL}/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, senha })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            setLoginError(data.erro || "Falha na autenticação.");
+            setLoading(false);
+            return;
+          }
+          setApiOnline(true);
+          setToken(data.token);
+          setCurrentClient(null);
+          setCurrentUser(data.usuario);
+          setActiveTab("dashboard");
+          setCart([]);
+          setShowFullCpf(false);
+          await loadAllData(data.usuario, data.token, false, false);
+          notify(`Conectado como ${data.usuario.nome} (${data.usuario.perfil})!`);
+        } catch {
+          setApiOnline(false);
+          setLoginError(API_URL.includes("localhost") ? "Servidor Node.js offline (porta 3001). Rode 'npm start' na pasta backend." : "Servidor na nuvem acordando (hibernação gratuita do Render). Aguarde ~30 segundos e clique novamente.");
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      // --- LOGIN CLIENTE / JOGADOR ---
+      const executeClientLogin = async (emailTarget) => {
+        setLoading(true);
+        setLoginError("");
+        try {
+          const res = await fetch(`${API_URL}/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: "diretoria@nexuscards.com.br", senha: "123" })
+          });
+          const authData = await res.json();
+          if (!res.ok) {
+            setLoginError("Erro ao conectar ao serviço de clientes.");
+            setLoading(false);
+            return;
+          }
+          const cliList = await apiFetch("/clientes?revelar=false", {}, authData.token);
+          const foundClient = cliList.find(c => (c.email || "").toLowerCase() === emailTarget.trim().toLowerCase());
+          if (!foundClient) {
+            setLoginError("E-mail de cliente não encontrado. Use um acesso rápido ou cadastre-se abaixo.");
+            setLoading(false);
+            return;
+          }
+          setApiOnline(true);
+          setToken(authData.token);
+          setCurrentUser(null);
+          setCurrentClient(foundClient);
+          setClientTab("loja");
+          setCart([]);
+          await loadAllData(null, authData.token, false, true);
+          notify(`Bem-vindo(a) à Nexus Cards Online, ${foundClient.nome}!`);
+        } catch {
+          setApiOnline(false);
+          setLoginError(API_URL.includes("localhost") ? "Servidor Node.js offline (porta 3001). Rode 'npm start' na pasta backend." : "Servidor na nuvem acordando (hibernação gratuita do Render). Aguarde ~30 segundos e clique novamente.");
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      // --- CADASTRO DE NOVA CONTA DE CLIENTE ---
+      const handleRegisterNewClient = async (e) => {
+        e.preventDefault();
+        if (!isValidCPF(newClientForm.cpf)) {
+          setLoginError("CPF inválido. Verifique os dígitos verificadores informados.");
+          return;
+        }
+        setLoading(true);
+        setLoginError("");
+        try {
+          const res = await fetch(`${API_URL}/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: "diretoria@nexuscards.com.br", senha: "123" })
+          });
+          const authData = await res.json();
+          if (!res.ok) throw new Error("Servidor indisponível.");
+
+          const created = await apiFetch("/clientes", {
+            method: "POST",
+            body: JSON.stringify(newClientForm)
+          }, authData.token);
+
+          setToken(authData.token);
+          setCurrentUser(null);
+          setCurrentClient(created);
+          setShowRegisterClient(false);
+          setNewClientForm({ nome: "", cpf: "", telefone: "", email: "", jogo_favorito: "Magic: The Gathering" });
+          setClientTab("loja");
+          setCart([]);
+          await loadAllData(null, authData.token, false, true);
+          notify(`Conta criada no PostgreSQL! Bem-vindo(a), ${created.nome}!`);
+        } catch (err) {
+          setLoginError(err.message);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      const canAccess = (tab) => currentUser && PERMISSIONS[currentUser.perfil]?.includes(tab);
+      const canEditStock = currentUser && (currentUser.perfil === "Diretoria" || currentUser.perfil === "Estoque");
+
+      // --- CARRINHO COMPARTILHADO ---
+      const addToCart = (prod) => {
+        if (prod.estoque <= 0) {
+          return notify(`Regra RD04: "${prod.nome}" está esgotado no momento.`, "error");
+        }
+        const existing = cart.find(c => c.id === prod.id);
+        const currentQty = existing ? existing.qtd : 0;
+        if (currentQty + 1 > prod.estoque) {
+          return notify(`Estoque máximo disponível: ${prod.estoque} un.`, "error");
+        }
+        if (existing) {
+          setCart(prev => prev.map(c => c.id === prod.id ? { ...c, qtd: c.qtd + 1 } : c));
+        } else {
+          setCart(prev => [...prev, { id: prod.id, nome: prod.nome, preco: Number(prod.preco), qtd: 1 }]);
+        }
+        notify(`"${prod.nome}" adicionado ao carrinho!`);
+      };
+
+      const updateCartQty = (id, delta) => {
+        const prod = products.find(p => p.id === id);
+        setCart(prev => prev.map(item => {
+          if (item.id !== id) return item;
+          const next = item.qtd + delta;
+          if (next <= 0) return null;
+          if (prod && next > prod.estoque) {
+            notify(`Limite de estoque atingido (${prod.estoque} un.).`, "error");
+            return item;
+          }
+          return { ...item, qtd: next };
+        }).filter(Boolean));
+      };
+
+      const cartTotal = useMemo(() => cart.reduce((acc, item) => acc + item.preco * item.qtd, 0), [cart]);
+
+      // --- FINALIZAR COMPRA ONLINE PELO CLIENTE ---
+      const handleClientCheckout = async () => {
+        if (submitting) return;
+        if (cart.length === 0) return notify("Seu carrinho está vazio.", "error");
+        setSubmitting(true);
+        try {
+          const payload = {
+            canal: "Venda Online",
+            cliente_id: currentClient.id,
+            itens: cart.map(item => ({ produto_id: item.id, quantidade: item.qtd }))
+          };
+          const resp = await apiFetch("/vendas", {
+            method: "POST",
+            body: JSON.stringify(payload)
+          });
+          setCart([]);
+          notify(`Pedido ${resp.venda.codigo_venda} confirmado! Estoque atualizado no PostgreSQL.`);
+          await loadAllData(null, token, false, true);
+          setClientTab("pedidos");
+        } catch (err) {
+          notify(err.message, "error");
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      // --- FINALIZAR VENDA PELO FUNCIONÁRIO (PDV) ---
+      const handleFinalizeSale = async () => {
+        if (submitting) return;
+        if (cart.length === 0) return notify("Adicione pelo menos um item ao carrinho.", "error");
+        setSubmitting(true);
+        try {
+          const payload = {
+            canal: saleCanal,
+            cliente_id: saleClientId ? Number(saleClientId) : null,
+            itens: cart.map(item => ({ produto_id: item.id, quantidade: item.qtd }))
+          };
+          const resp = await apiFetch("/vendas", {
+            method: "POST",
+            body: JSON.stringify(payload)
+          });
+          setCart([]);
+          notify(`Venda ${resp.venda.codigo_venda} salva no PostgreSQL! Estoque baixado.`);
+          await loadAllData(currentUser, token, showFullCpf, false);
+        } catch (err) {
+          notify(err.message, "error");
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      // --- PRODUTOS / ESTOQUE / CLIENTES / TORNEIOS ---
+      const openNewProdModal = () => {
+        setEditingProd(null);
+        setProdForm({
+          categoria: "Carta Avulsa", jogo: "Magic: The Gathering", nome: "",
+          sku: `NXS-${Math.floor(1000 + Math.random() * 9000)}`,
+          colecao: "", conservacao: "NM - Near Mint", preco: "", estoque: "1", estoque_minimo: "2"
+        });
+        setShowProdModal(true);
+      };
+
+      const openEditProdModal = (p) => {
+        setEditingProd(p);
+        setProdForm({
+          categoria: p.categoria, jogo: p.jogo, nome: p.nome, sku: p.sku,
+          colecao: p.colecao || "", conservacao: p.conservacao || "NM - Near Mint",
+          preco: String(p.preco), estoque: String(p.estoque), estoque_minimo: String(p.estoque_minimo)
+        });
+        setShowProdModal(true);
+      };
+
+      const handleSaveProduct = async (e) => {
+        e.preventDefault();
+        try {
+          if (editingProd) {
+            await apiFetch(`/produtos/${editingProd.id}`, { method: "PUT", body: JSON.stringify(prodForm) });
+            notify("Produto atualizado no PostgreSQL!");
+          } else {
+            await apiFetch("/produtos", { method: "POST", body: JSON.stringify(prodForm) });
+            notify("Produto gravado no PostgreSQL!");
+          }
+          setShowProdModal(false);
+          await loadAllData(currentUser, token, showFullCpf, false);
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      };
+
+      const handleStockEntry = async (e) => {
+        e.preventDefault();
+        try {
+          await apiFetch("/estoque/entradas", { method: "POST", body: JSON.stringify(entryForm) });
+          setShowEntryModal(false);
+          notify("Entrada de estoque gravada no PostgreSQL!");
+          await loadAllData(currentUser, token, showFullCpf, false);
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      };
+
+      const handleSaveClient = async (e) => {
+        e.preventDefault();
+        if (!isValidCPF(clientForm.cpf)) {
+          return notify("CPF inválido. Verifique os dígitos verificadores informados.", "error");
+        }
+        try {
+          await apiFetch("/clientes", { method: "POST", body: JSON.stringify(clientForm) });
+          setClientForm({ nome: "", cpf: "", telefone: "", email: "", jogo_favorito: "Magic: The Gathering" });
+          setShowClientModal(false);
+          notify("Cliente cadastrado no PostgreSQL (LGPD RNF08)!");
+          await loadAllData(currentUser, token, showFullCpf, false);
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      };
+
+      const handleToggleCpf = async () => {
+        const nextVal = !showFullCpf;
+        setShowFullCpf(nextVal);
+        try {
+          setClients(await apiFetch(`/clientes?revelar=${nextVal}`));
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      };
+
+      const handleCreateTourney = async (e) => {
+        e.preventDefault();
+        try {
+          await apiFetch("/torneios", { method: "POST", body: JSON.stringify(tourneyForm) });
+          setTourneyForm({ nome: "", jogo: "Magic: The Gathering", data_evento: "", taxa_inscricao: "30", vagas_max: "16" });
+          setShowTourneyModal(false);
+          notify("Torneio gravado no PostgreSQL!");
+          await loadAllData(currentUser, token, showFullCpf, false);
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      };
+
+      const handleEnroll = async (tourneyId, clientId, isClientSelf = false) => {
+        if (!clientId) return;
+        try {
+          await apiFetch(`/torneios/${tourneyId}/inscricoes`, {
+            method: "POST",
+            body: JSON.stringify({ cliente_id: Number(clientId) })
+          });
+          notify("Inscrição confirmada no PostgreSQL!");
+          await loadAllData(currentUser, token, showFullCpf, isClientSelf);
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      };
+
+      const handleCancelEnrollment = async (tourneyId, clientId, isClientSelf = false) => {
+        try {
+          await apiFetch(`/torneios/${tourneyId}/inscricoes/${clientId}`, { method: "DELETE" });
+          notify("Regra RD09: Inscrição cancelada e vaga liberada!");
+          await loadAllData(currentUser, token, showFullCpf, isClientSelf);
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      };
+
+      // =====================================================================
+      // 1. TELA INICIAL DE ACESSO (PORTAL DO CLIENTE OU EQUIPE INTERNA)
+      // =====================================================================
+      if (!currentUser && !currentClient) {
+        return (
+          <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950">
+            <div className="w-full max-w-lg bg-slate-900/95 border border-slate-800 rounded-2xl p-8 shadow-2xl">
+              <div className="flex items-center justify-between mb-6">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl bg-amber-400 text-slate-950 font-black text-2xl flex items-center justify-center shadow-lg shadow-amber-400/20">
+                    N
+                  </div>
+                  <div>
+                    <h1 className="text-2xl font-bold text-white tracking-tight">Nexus Cards</h1>
+                    <p className="text-xs text-slate-400">Loja Online, Torneios & Gestão ERP</p>
+                  </div>
+                </div>
+                <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                  apiOnline === true ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30" :
+                  apiOnline === false ? "bg-rose-500/20 text-rose-300 border border-rose-500/30" :
+                  "bg-slate-800 text-slate-400"
+                }`}>
+                  {apiOnline === true ? "● PostgreSQL Online" : apiOnline === false ? "● API Offline" : "Verificando..."}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800 mb-6">
+                <button
+                  type="button"
+                  onClick={() => { setLoginMode("cliente"); setLoginError(""); setShowRegisterClient(false); }}
+                  className={`py-2.5 rounded-lg text-xs font-bold transition ${
+                    loginMode === "cliente" ? "bg-indigo-500 text-white shadow" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🛒 Sou Cliente / Jogador
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setLoginMode("equipe"); setLoginError(""); }}
+                  className={`py-2.5 rounded-lg text-xs font-bold transition ${
+                    loginMode === "equipe" ? "bg-amber-400 text-slate-950 shadow" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🏢 Equipe Interna (ERP)
+                </button>
+              </div>
+
+              {apiOnline === false && (
+                <div className="mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center justify-between gap-2">
+                  <span>
+                    {API_URL.includes("localhost")
+                      ? <><strong>Servidor desligado:</strong> Rode <code>npm start</code> na pasta <code>backend</code>.</>
+                      : <><strong>Acordando servidor na nuvem:</strong> O Render gratuito leva ~30s no primeiro acesso.</>}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => { setApiOnline(null); checkHealth(); }}
+                    className="shrink-0 px-2.5 py-1 rounded bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 font-bold"
+                  >
+                    ↻ Testar
+                  </button>
+                </div>
+              )}
+
+              {loginError && (
+                <div className="mb-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                  {loginError}
+                </div>
+              )}
+
+              {/* --- MODO CLIENTE / JOGADOR --- */}
+              {loginMode === "cliente" && !showRegisterClient && (
+                <div className="space-y-4">
+                  <form onSubmit={(e) => { e.preventDefault(); executeClientLogin(clientLoginEmail); }} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">E-mail do Cliente Cadastrado</label>
+                      <input
+                        type="email"
+                        value={clientLoginEmail}
+                        onChange={e => setClientLoginEmail(e.target.value)}
+                        placeholder="seu.email@exemplo.com"
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-400"
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full bg-indigo-500 hover:bg-indigo-400 text-white font-bold py-2.5 rounded-lg transition"
+                    >
+                      {loading ? "Entrando na Loja..." : "Entrar na Loja & Torneios"}
+                    </button>
+                  </form>
+
+                  <div className="pt-4 border-t border-slate-800">
+                    <p className="text-xs text-slate-400 mb-2.5 font-medium">Acesso Rápido — Contas de Clientes:</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {QUICK_CLIENTS.map(c => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => executeClientLogin(c.email)}
+                          className="text-left p-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 transition"
+                        >
+                          <div className="text-xs font-bold text-indigo-400 truncate">{c.nome.split(" ")[0]}</div>
+                          <div className="text-[10px] text-slate-400 truncate">{c.jogo_favorito}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-3 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowRegisterClient(true)}
+                      className="text-xs text-amber-400 hover:text-amber-300 font-semibold underline"
+                    >
+                      Não tem conta? Cadastre-se como Cliente agora (RF03)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* --- FORMULÁRIO NOVO CADASTRO DE CLIENTE COM MÁSCARAS --- */}
+              {loginMode === "cliente" && showRegisterClient && (
+                <form onSubmit={handleRegisterNewClient} className="space-y-3">
+                  <div className="flex justify-between items-center">
+                    <h3 className="text-sm font-bold text-white">Criar Conta de Cliente (RF03)</h3>
+                    <button type="button" onClick={() => setShowRegisterClient(false)} className="text-xs text-slate-400 hover:text-white">← Voltar</button>
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Nome Completo *"
+                    value={newClientForm.nome}
+                    onChange={e => setNewClientForm({ ...newClientForm, nome: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                    required
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength="14"
+                      placeholder="CPF (000.000.000-00) *"
+                      value={newClientForm.cpf}
+                      onChange={e => setNewClientForm({ ...newClientForm, cpf: maskCPF(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white font-mono"
+                      required
+                    />
+                    <input
+                      type="text"
+                      inputMode="tel"
+                      maxLength="15"
+                      placeholder="(11) 90000-0000"
+                      value={newClientForm.telefone}
+                      onChange={e => setNewClientForm({ ...newClientForm, telefone: maskPhone(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <input
+                    type="email"
+                    placeholder="E-mail *"
+                    value={newClientForm.email}
+                    onChange={e => setNewClientForm({ ...newClientForm, email: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                    required
+                  />
+                  <select
+                    value={newClientForm.jogo_favorito}
+                    onChange={e => setNewClientForm({ ...newClientForm, jogo_favorito: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                  >
+                    <option>Magic: The Gathering</option>
+                    <option>Pokémon TCG</option>
+                    <option>Yu-Gi-Oh!</option>
+                    <option>One Piece Card Game</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold py-2.5 rounded-lg text-sm"
+                  >
+                    {loading ? "Criando Conta no PostgreSQL..." : "Concluir Cadastro e Entrar"}
+                  </button>
+                </form>
+              )}
+
+              {/* --- MODO EQUIPE INTERNA (ERP) --- */}
+              {loginMode === "equipe" && (
+                <div>
+                  <form onSubmit={(e) => { e.preventDefault(); executeStaffLogin(loginEmail.trim(), loginPass); }} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">E-mail Corporativo (RF01)</label>
+                      <input
+                        type="email"
+                        value={loginEmail}
+                        onChange={e => setLoginEmail(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-400"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Senha</label>
+                      <input
+                        type="password"
+                        value={loginPass}
+                        onChange={e => setLoginPass(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-400"
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold py-2.5 rounded-lg transition"
+                    >
+                      {loading ? "Autenticando..." : "Acessar Painel Interno"}
+                    </button>
+                  </form>
+
+                  <div className="mt-5 pt-4 border-t border-slate-800">
+                    <p className="text-xs text-slate-400 mb-2.5 font-medium">Acesso Rápido — Funcionários:</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {QUICK_STAFF.map(u => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => executeStaffLogin(u.email, u.senha)}
+                          className="text-left p-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 transition"
+                        >
+                          <div className="text-xs font-bold text-amber-400">{u.perfil}</div>
+                          <div className="text-[11px] text-slate-400 truncate">{u.nome}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      // =====================================================================
+      // 2. ÁREA LOGADA DO CLIENTE / JOGADOR
+      // =====================================================================
+      if (currentClient) {
+        const mySales = sales.filter(s => Number(s.cliente_id) === Number(currentClient.id));
+        const filteredStoreProducts = products.filter(p => {
+          const matchText = p.nome.toLowerCase().includes(searchProd.toLowerCase()) || p.sku.toLowerCase().includes(searchProd.toLowerCase());
+          const matchGame = filterGame === "TODOS" || p.jogo === filterGame;
+          return matchText && matchGame;
+        });
+
+        return (
+          <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+            {toast && (
+              <div className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-2xl border text-sm font-medium flex items-center gap-2 ${
+                toast.type === "error" ? "bg-rose-950 border-rose-500 text-rose-200" : "bg-emerald-950 border-emerald-500 text-emerald-200"
+              }`}>
+                <span>{toast.type === "error" ? "⚠️" : "✅"}</span>
+                <span>{toast.msg}</span>
+              </div>
+            )}
+
+            <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-500 text-white font-black text-xl flex items-center justify-center">N</div>
+                <div>
+                  <div className="font-bold text-white flex items-center gap-2">
+                    <span>Nexus Cards — Loja & Eventos</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Portal do Cliente</span>
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    Jogador(a): <strong className="text-slate-200">{currentClient.nome}</strong> • CPF: <span className="font-mono text-amber-400">{currentClient.cpf}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setClientTab("loja")}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                    clientTab === "loja" ? "bg-indigo-500 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  }`}
+                >
+                  🛒 Loja TCG ({cart.reduce((a, b) => a + b.qtd, 0)})
+                </button>
+                <button
+                  onClick={() => setClientTab("torneios")}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                    clientTab === "torneios" ? "bg-indigo-500 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  }`}
+                >
+                  🏆 Torneios
+                </button>
+                <button
+                  onClick={() => setClientTab("pedidos")}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                    clientTab === "pedidos" ? "bg-indigo-500 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  }`}
+                >
+                  📦 Meus Pedidos ({mySales.length})
+                </button>
+                <button
+                  onClick={() => { setCurrentClient(null); setToken(null); setCart([]); }}
+                  className="px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 hover:border-rose-500 text-xs text-slate-400 hover:text-rose-300 transition"
+                >
+                  Sair
+                </button>
+              </div>
+            </header>
+
+            <main className="flex-1 max-w-7xl w-full mx-auto p-6">
+              {clientTab === "loja" && (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  <div className="lg:col-span-2 space-y-4">
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <input
+                        type="text"
+                        placeholder="Buscar cartas avulsas, boosters ou acessórios..."
+                        value={searchProd}
+                        onChange={e => setSearchProd(e.target.value)}
+                        className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
+                      />
+                      <select
+                        value={filterGame}
+                        onChange={e => setFilterGame(e.target.value)}
+                        className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white"
+                      >
+                        <option value="TODOS">Todos os Jogos</option>
+                        <option value="Magic: The Gathering">Magic: The Gathering</option>
+                        <option value="Pokémon TCG">Pokémon TCG</option>
+                        <option value="Yu-Gi-Oh!">Yu-Gi-Oh!</option>
+                        <option value="Universal TCG">Acessórios Universais</option>
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {filteredStoreProducts.map(p => (
+                        <div key={p.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col justify-between hover:border-indigo-500/50 transition">
+                          <div>
+                            <div className="flex justify-between items-center">
+                              <span className="text-[11px] font-semibold text-indigo-400">{p.jogo}</span>
+                              <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${
+                                p.estoque === 0 ? "bg-rose-500/20 text-rose-400" : "bg-emerald-500/20 text-emerald-300"
+                              }`}>
+                                {p.estoque > 0 ? `${p.estoque} disponíveis` : "Esgotado"}
+                              </span>
+                            </div>
+                            <h3 className="font-bold text-base text-white mt-1">{p.nome}</h3>
+                            <p className="text-xs text-slate-400">{p.categoria} {p.categoria === "Carta Avulsa" ? `• ${p.colecao}` : ""}</p>
+                            {p.categoria === "Carta Avulsa" && (
+                              <span className="inline-block mt-1.5 text-[11px] px-2 py-0.5 rounded bg-amber-400/10 text-amber-300 border border-amber-400/20">
+                                Estado: {p.conservacao}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between">
+                            <span className="text-lg font-black text-white">{formatBRL(p.preco)}</span>
+                            <button
+                              onClick={() => addToCart(p)}
+                              disabled={p.estoque === 0}
+                              className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                                p.estoque === 0
+                                  ? "bg-slate-800 text-slate-500 cursor-not-allowed"
+                                  : "bg-indigo-500 hover:bg-indigo-400 text-white"
+                              }`}
+                            >
+                              + Comprar
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 h-fit sticky top-6 space-y-4">
+                    <h3 className="font-bold text-lg text-white">Meu Carrinho Online</h3>
+                    <div className="text-xs text-slate-400 bg-slate-950 p-2.5 rounded-lg border border-slate-800">
+                      Comprador: <strong className="text-white">{currentClient.nome}</strong><br />
+                      Modalidade: <span className="text-purple-400 font-semibold">Venda Online (E-commerce)</span>
+                    </div>
+
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {cart.length === 0 ? (
+                        <p className="text-xs text-slate-500 text-center py-8">Escolha cartas ou produtos ao lado para montar seu pedido.</p>
+                      ) : (
+                        cart.map(item => (
+                          <div key={item.id} className="flex items-center justify-between bg-slate-950 p-2.5 rounded-lg border border-slate-800">
+                            <div className="pr-2">
+                              <div className="text-xs font-bold text-white line-clamp-1">{item.nome}</div>
+                              <div className="text-[11px] text-slate-400">{formatBRL(item.preco)} un.</div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button onClick={() => updateCartQty(item.id, -1)} className="w-6 h-6 rounded bg-slate-800 text-xs font-bold">-</button>
+                              <span className="text-xs font-bold w-5 text-center">{item.qtd}</span>
+                              <button onClick={() => updateCartQty(item.id, 1)} className="w-6 h-6 rounded bg-slate-800 text-xs font-bold">+</button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-800 space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm text-slate-400">Total do Pedido:</span>
+                        <span className="text-xl font-black text-emerald-400">{formatBRL(cartTotal)}</span>
+                      </div>
+                      <button
+                        onClick={handleClientCheckout}
+                        disabled={submitting || cart.length === 0}
+                        className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-sm transition"
+                      >
+                        {submitting ? "Processando Pedido..." : "Confirmar Compra Online"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {clientTab === "torneios" && (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-xl font-bold text-white">Torneios Presenciais — Nexus Cards</h2>
+                    <p className="text-xs text-slate-400">Garanta sua vaga nos próximos eventos oficiais (RD06 / RD07).</p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {tournaments.map(t => {
+                      const alreadyEnrolled = (t.inscritos || []).some(i => Number(i.cliente_id) === Number(currentClient.id));
+                      const lotado = t.vagas_ocupadas >= t.vagas_max;
+                      return (
+                        <div key={t.id} className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+                          <div className="flex justify-between items-start">
+                            <div>
+                              <span className="text-[11px] font-bold uppercase text-indigo-400">{t.jogo}</span>
+                              <h3 className="text-lg font-bold text-white">{t.nome}</h3>
+                              <p className="text-xs text-slate-400">{formatDateTime(t.data_evento)} • Taxa: {formatBRL(t.taxa_inscricao)}</p>
+                            </div>
+                            <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                              t.status === "ABERTO" ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                            }`}>
+                              {t.status}
+                            </span>
+                          </div>
+
+                          <div>
+                            <div className="flex justify-between text-xs mb-1">
+                              <span className="text-slate-400">Vagas Ocupadas</span>
+                              <span className="font-bold text-amber-400">{t.vagas_ocupadas} / {t.vagas_max}</span>
+                            </div>
+                            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                              <div className="h-full bg-indigo-500" style={{ width: `${Math.min(100, (t.vagas_ocupadas / t.vagas_max) * 100)}%` }}></div>
+                            </div>
+                          </div>
+
+                          {alreadyEnrolled ? (
+                            <div className="flex items-center justify-between bg-emerald-950/50 border border-emerald-500/30 p-3 rounded-xl">
+                              <span className="text-xs font-bold text-emerald-300">✅ Você está inscrito neste torneio!</span>
+                              <button
+                                onClick={() => handleCancelEnrollment(t.id, currentClient.id, true)}
+                                className="text-xs text-rose-400 hover:text-rose-300 font-semibold underline"
+                              >
+                                Cancelar minha vaga
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => handleEnroll(t.id, currentClient.id, true)}
+                              disabled={lotado || t.status !== "ABERTO"}
+                              className={`w-full py-2.5 rounded-xl font-bold text-xs transition ${
+                                lotado || t.status !== "ABERTO"
+                                  ? "bg-slate-800 text-slate-500 cursor-not-allowed"
+                                  : "bg-indigo-500 hover:bg-indigo-400 text-white"
+                              }`}
+                            >
+                              {lotado ? "Vagas Esgotadas" : "Inscrever-me neste Torneio"}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {clientTab === "pedidos" && (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-xl font-bold text-white">Histórico de Compras de {currentClient.nome}</h2>
+                    <p className="text-xs text-slate-400">Registros vinculados exclusivamente ao seu cadastro (LGPD RNF08).</p>
+                  </div>
+                  {mySales.length === 0 ? (
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
+                      Você ainda não realizou compras nesta conta. Vá até a aba <strong>Loja TCG</strong> para testar!
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {mySales.map(s => (
+                        <div key={s.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-white">{s.codigo_venda}</span>
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 font-bold">{s.canal}</span>
+                              </div>
+                              <div className="text-xs text-slate-400 mt-1">Data: {formatDateTime(s.data_venda)}</div>
+                            </div>
+                            <div className="text-right">
+                              <div className="text-lg font-black text-emerald-400">{formatBRL(s.valor_total)}</div>
+                              {Array.isArray(s.itens) && s.itens.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedSaleId(expandedSaleId === s.id ? null : s.id)}
+                                  className="text-[11px] text-indigo-400 hover:text-indigo-300 font-semibold underline"
+                                >
+                                  {expandedSaleId === s.id ? "Ocultar itens" : `Ver itens (${s.itens.length})`}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {expandedSaleId === s.id && Array.isArray(s.itens) && (
+                            <div className="pt-2 border-t border-slate-800 space-y-1 text-xs text-slate-300">
+                              {s.itens.map((it, idx) => (
+                                <div key={idx} className="flex justify-between">
+                                  <span>{it.quantidade}x {it.produto_nome || it.nome}</span>
+                                  <span className="text-slate-400">{formatBRL((it.preco_unitario || it.preco) * it.quantidade)}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </main>
+          </div>
+        );
+      }
+
+      // =====================================================================
+      // 3. ÁREA INTERNA DA EQUIPE (ERP NEXUS MANAGER)
+      // =====================================================================
+      const totalVendasDia = sales.reduce((acc, s) => acc + Number(s.valor_total || 0), 0);
+      const lowStockCount = products.filter(p => Number(p.estoque) <= Number(p.estoque_minimo)).length;
+      const totalInscritos = tournaments.reduce((acc, t) => acc + Number(t.vagas_ocupadas || 0), 0);
+
+      const navItems = [
+        { id: "dashboard", label: "Visão Geral", icon: "📊" },
+        { id: "pdv", label: "Vendas (PDV)", icon: "💳" },
+        { id: "produtos", label: "Catálogo TCG", icon: "🃏" },
+        { id: "estoque", label: "Estoque & Histórico", icon: "📦" },
+        { id: "clientes", label: "Clientes (LGPD)", icon: "👥" },
+        { id: "torneios", label: "Torneios", icon: "🏆" },
+      ];
+
+      return (
+        <div className="min-h-screen flex flex-col md:flex-row bg-slate-950 text-slate-100">
+          {toast && (
+            <div className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-2xl border text-sm font-medium flex items-center gap-2 transition-all ${
+              toast.type === "error"
+                ? "bg-rose-950/95 border-rose-500 text-rose-200"
+                : "bg-emerald-950/95 border-emerald-500 text-emerald-200"
+            }`}>
+              <span>{toast.type === "error" ? "⚠️" : "✅"}</span>
+              <span>{toast.msg}</span>
+            </div>
+          )}
+
+          <aside className="w-full md:w-64 bg-slate-900 border-b md:border-b-0 md:border-r border-slate-800 flex flex-col justify-between shrink-0">
+            <div>
+              <div className="p-5 border-b border-slate-800 flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-amber-400 text-slate-950 font-black text-lg flex items-center justify-center">N</div>
+                <div>
+                  <div className="font-bold text-white leading-tight">Nexus Manager</div>
+                  <div className="text-[11px] text-emerald-400 font-medium">● PostgreSQL Conectado</div>
+                </div>
+              </div>
+
+              <nav className="p-3 space-y-1">
+                {navItems.map(item => {
+                  const allowed = canAccess(item.id);
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        if (!allowed) {
+                          notify(`Acesso negado (RNF04): Perfil "${currentUser.perfil}" não tem permissão para ${item.label}.`, "error");
+                          return;
+                        }
+                        setActiveTab(item.id);
+                      }}
+                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition ${
+                        active
+                          ? "bg-amber-400 text-slate-950 font-bold"
+                          : allowed
+                          ? "text-slate-300 hover:bg-slate-800"
+                          : "text-slate-600 cursor-not-allowed opacity-60"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <span>{item.icon}</span>
+                        <span>{item.label}</span>
+                      </span>
+                      {!allowed && <span className="text-xs">🔒</span>}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            <div className="p-4 border-t border-slate-800 space-y-2.5">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider text-slate-500 font-semibold mb-1.5">Trocar Perfil (Teste RNF04)</div>
+                <select
+                  value={currentUser.email}
+                  onChange={e => {
+                    const u = QUICK_STAFF.find(x => x.email === e.target.value);
+                    if (u) executeStaffLogin(u.email, u.senha);
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  {QUICK_STAFF.map(u => (
+                    <option key={u.id} value={u.email}>{u.perfil} — {u.nome.split(" ")[0]}</option>
+                  ))}
+                </select>
+              </div>
+              <button
+                onClick={() => loadAllData(currentUser, token, showFullCpf, false).then(() => notify("Dados sincronizados com PostgreSQL!"))}
+                className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-sky-300 transition"
+              >
+                ↻ Sincronizar com Banco
+              </button>
+              <button
+                onClick={() => { setCurrentUser(null); setToken(null); setCart([]); }}
+                className="w-full py-2 rounded-lg bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-400 transition"
+              >
+                Sair / Trocar para Cliente
+              </button>
+            </div>
+          </aside>
+
+          <main className="flex-1 p-5 md:p-8 overflow-y-auto">
+            {activeTab === "dashboard" && (
+              <div className="space-y-6">
+                <div>
+                  <h2 className="text-2xl font-bold text-white">Painel Operacional — Nexus Cards</h2>
+                  <p className="text-sm text-slate-400">Operador logado: <strong className="text-slate-200">{currentUser.nome}</strong> ({currentUser.cargo})</p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Vendas no Banco</div>
+                    <div className="text-2xl font-bold text-emerald-400 mt-1">{formatBRL(totalVendasDia)}</div>
+                    <div className="text-xs text-slate-500 mt-1">{canAccess("pdv") ? `${sales.length} pedidos (Físico + Online)` : "Restrito ao perfil Vendas/Diretoria"}</div>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Itens no Catálogo</div>
+                    <div className="text-2xl font-bold text-white mt-1">{products.length} SKUs</div>
+                    <div className="text-xs text-slate-500 mt-1">{products.reduce((a, b) => a + Number(b.estoque), 0)} unidades físicas</div>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Alerta de Estoque Baixo</div>
+                    <div className={`text-2xl font-bold mt-1 ${lowStockCount > 0 ? "text-amber-400" : "text-slate-200"}`}>{lowStockCount} itens</div>
+                    <div className="text-xs text-slate-500 mt-1">Abaixo ou igual ao mínimo</div>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Jogadores Inscritos</div>
+                    <div className="text-2xl font-bold text-indigo-400 mt-1">{totalInscritos} vagas</div>
+                    <div className="text-xs text-slate-500 mt-1">{canAccess("torneios") ? `Em ${tournaments.length} torneios` : "Restrito a Eventos/Diretoria"}</div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
+                    <h3 className="font-bold text-white mb-3">Últimas Vendas (Físico & Loja Online)</h3>
+                    {sales.length === 0 ? (
+                      <p className="text-xs text-slate-500">Nenhuma venda registrada ou perfil sem acesso ao módulo de vendas.</p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {sales.slice(0, 5).map(s => (
+                          <div key={s.id} className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-sm text-white">{s.codigo_venda}</span>
+                                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                                  s.canal === "Loja Física" ? "bg-sky-500/20 text-sky-300" : "bg-purple-500/20 text-purple-300"
+                                }`}>{s.canal}</span>
+                              </div>
+                              <div className="text-xs text-slate-400 mt-0.5">Cliente: {s.cliente_nome || "Avulso"}</div>
+                            </div>
+                            <div className="text-right">
+                              <div className="font-bold text-emerald-400 text-sm">{formatBRL(s.valor_total)}</div>
+                              <div className="text-[10px] text-slate-500">{formatDateTime(s.data_venda)}</div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
+                    <h3 className="font-bold text-white mb-3">Torneios Ativos (Tabela <code>torneios</code>)</h3>
+                    {tournaments.length === 0 ? (
+                      <p className="text-xs text-slate-500">Nenhum torneio listado ou perfil sem acesso ao módulo de eventos.</p>
+                    ) : (
+                      <div className="space-y-3">
+                        {tournaments.map(t => {
+                          const pct = Math.round((t.vagas_ocupadas / t.vagas_max) * 100);
+                          return (
+                            <div key={t.id} className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                              <div className="flex justify-between text-sm font-semibold">
+                                <span className="text-white">{t.nome}</span>
+                                <span className="text-amber-400">{t.vagas_ocupadas}/{t.vagas_max} vagas</span>
+                              </div>
+                              <div className="text-xs text-slate-400 mt-0.5">{t.jogo} • {formatDateTime(t.data_evento)}</div>
+                              <div className="w-full h-2 bg-slate-800 rounded-full mt-2 overflow-hidden">
+                                <div className="h-full bg-amber-400" style={{ width: `${pct}%` }}></div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "pdv" && (
+              <div className="space-y-6">
+                <div>
+                  <h2 className="text-2xl font-bold text-white">Frente de Caixa — Balcão & PDV (RF05)</h2>
+                  <p className="text-sm text-slate-400">Registre vendas presenciais no balcão da loja com baixa automática no estoque.</p>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+                    <input
+                      type="text"
+                      placeholder="Buscar carta, booster ou SKU..."
+                      value={searchProd}
+                      onChange={e => setSearchProd(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2 text-sm text-white"
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">
+                      {products
+                        .filter(p => p.nome.toLowerCase().includes(searchProd.toLowerCase()) || p.sku.toLowerCase().includes(searchProd.toLowerCase()))
+                        .map(p => (
+                        <div key={p.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col justify-between">
+                          <div>
+                            <div className="flex justify-between items-start gap-2">
+                              <span className="text-[10px] font-mono text-slate-400">{p.sku}</span>
+                              <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${
+                                p.estoque === 0 ? "bg-rose-500/20 text-rose-400" : "bg-emerald-500/20 text-emerald-300"
+                              }`}>
+                                Estoque: {p.estoque}
+                              </span>
+                            </div>
+                            <div className="font-bold text-sm text-white mt-1">{p.nome}</div>
+                            <div className="text-xs text-slate-400">{p.categoria} • {p.jogo}</div>
+                          </div>
+                          <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between">
+                            <span className="font-bold text-white">{formatBRL(p.preco)}</span>
+                            <button
+                              onClick={() => addToCart(p)}
+                              disabled={p.estoque === 0}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                                p.estoque === 0
+                                  ? "bg-slate-800 text-slate-500 cursor-not-allowed"
+                                  : "bg-amber-400 hover:bg-amber-300 text-slate-950"
+                              }`}
+                            >
+                              + Adicionar
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between">
+                    <div className="space-y-4">
+                      <h3 className="font-bold text-lg text-white">Resumo do Pedido</h3>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 mb-1">Canal da Venda (RD12) *</label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {["Loja Física", "Venda Online"].map(c => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setSaleCanal(c)}
+                              className={`py-2 rounded-lg text-xs font-bold border transition ${
+                                saleCanal === c ? "bg-amber-400/20 border-amber-400 text-amber-300" : "bg-slate-950 border-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {c}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 mb-1">Cliente (RD11)</label>
+                        <select
+                          value={saleClientId}
+                          onChange={e => setSaleClientId(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                        >
+                          <option value="">Cliente Avulso (Balcão)</option>
+                          {clients.map(c => (
+                            <option key={c.id} value={c.id}>{c.nome}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="border-t border-slate-800 pt-3 space-y-2 max-h-56 overflow-y-auto">
+                        {cart.length === 0 ? (
+                          <p className="text-xs text-slate-500 text-center py-6">Nenhum item no carrinho.</p>
+                        ) : (
+                          cart.map(item => (
+                            <div key={item.id} className="flex items-center justify-between bg-slate-950 p-2.5 rounded-lg border border-slate-800">
+                              <div className="pr-2">
+                                <div className="text-xs font-bold text-white line-clamp-1">{item.nome}</div>
+                                <div className="text-[11px] text-slate-400">{formatBRL(item.preco)} un.</div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button onClick={() => updateCartQty(item.id, -1)} className="w-6 h-6 rounded bg-slate-800 text-xs font-bold">-</button>
+                                <span className="text-xs font-bold w-5 text-center">{item.qtd}</span>
+                                <button onClick={() => updateCartQty(item.id, 1)} className="w-6 h-6 rounded bg-slate-800 text-xs font-bold">+</button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-4 border-t border-slate-800 mt-4 space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm text-slate-400">Total a Pagar:</span>
+                        <span className="text-xl font-black text-emerald-400">{formatBRL(cartTotal)}</span>
+                      </div>
+                      <button
+                        onClick={handleFinalizeSale}
+                        disabled={submitting || cart.length === 0}
+                        className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-sm transition"
+                      >
+                        {submitting ? "Gravando Venda..." : "Finalizar Venda e Gravar no Banco"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "produtos" && (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-2xl font-bold text-white">Catálogo de Produtos TCG (RF02)</h2>
+                    <p className="text-sm text-slate-400">Leitura e gravação direta na tabela <code>produtos</code> do PostgreSQL.</p>
+                  </div>
+                  {canEditStock && (
+                    <button onClick={openNewProdModal} className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm">
+                      + Novo Produto
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="text"
+                    placeholder="Filtrar catálogo por nome ou SKU..."
+                    value={searchProd}
+                    onChange={e => setSearchProd(e.target.value)}
+                    className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2 text-sm text-white"
+                  />
+                  <select
+                    value={filterGame}
+                    onChange={e => setFilterGame(e.target.value)}
+                    className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2 text-sm text-white"
+                  >
+                    <option value="TODOS">Todos os Jogos</option>
+                    <option value="Magic: The Gathering">Magic: The Gathering</option>
+                    <option value="Pokémon TCG">Pokémon TCG</option>
+                    <option value="Yu-Gi-Oh!">Yu-Gi-Oh!</option>
+                    <option value="One Piece Card Game">One Piece Card Game</option>
+                    <option value="Universal TCG">Acessórios Universais</option>
+                  </select>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-[11px] uppercase text-slate-400 bg-slate-950/60">
+                        <th className="p-3.5">SKU</th>
+                        <th className="p-3.5">Produto</th>
+                        <th className="p-3.5">Categoria / Jogo</th>
+                        <th className="p-3.5">Coleção & Estado</th>
+                        <th className="p-3.5">Preço</th>
+                        <th className="p-3.5">Estoque</th>
+                        <th className="p-3.5 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-sm">
+                      {products
+                        .filter(p => (p.nome.toLowerCase().includes(searchProd.toLowerCase()) || p.sku.toLowerCase().includes(searchProd.toLowerCase())) && (filterGame === "TODOS" || p.jogo === filterGame))
+                        .map(p => (
+                        <tr key={p.id} className="hover:bg-slate-800/40">
+                          <td className="p-3.5 font-mono text-xs text-slate-400">{p.sku}</td>
+                          <td className="p-3.5 font-bold text-white">{p.nome}</td>
+                          <td className="p-3.5">
+                            <div className="text-xs text-slate-200">{p.categoria}</div>
+                            <div className="text-[11px] text-slate-400">{p.jogo}</div>
+                          </td>
+                          <td className="p-3.5 text-xs text-slate-300">
+                            {p.categoria === "Carta Avulsa" ? `${p.colecao} • ${p.conservacao}` : "Produto Lacrado / Acessório"}
+                          </td>
+                          <td className="p-3.5 font-semibold text-emerald-400">{formatBRL(p.preco)}</td>
+                          <td className="p-3.5">
+                            <span className={`px-2 py-1 rounded-md text-xs font-bold ${
+                              Number(p.estoque) <= Number(p.estoque_minimo) ? "bg-amber-500/20 text-amber-300" : "bg-slate-800 text-slate-200"
+                            }`}>
+                              {p.estoque} un.
+                            </span>
+                          </td>
+                          <td className="p-3.5 text-right">
+                            {canEditStock ? (
+                              <button onClick={() => openEditProdModal(p)} className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white">
+                                Editar
+                              </button>
+                            ) : (
+                              <span className="text-xs text-slate-500">Somente leitura</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "estoque" && (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-2xl font-bold text-white">Controle de Estoque & Auditoria (RF04)</h2>
+                    <p className="text-sm text-slate-400">Histórico persistido na tabela <code>movimentacoes_estoque</code> (RD10).</p>
+                  </div>
+                  {canEditStock && (
+                    <button
+                      onClick={() => {
+                        setEntryForm({ produto_id: String(products[0]?.id || ""), quantidade: "1", motivo: "Reposição de Estoque" });
+                        setShowEntryModal(true);
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm"
+                    >
+                      + Registrar Entrada de Estoque
+                    </button>
+                  )}
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+                  <div className="p-4 border-b border-slate-800 font-bold text-white">Histórico de Movimentações (PostgreSQL)</div>
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-[11px] uppercase text-slate-400 bg-slate-950/60">
+                        <th className="p-3.5">Data / Hora</th>
+                        <th className="p-3.5">Tipo</th>
+                        <th className="p-3.5">Produto</th>
+                        <th className="p-3.5">Qtd</th>
+                        <th className="p-3.5">Motivo / Origem</th>
+                        <th className="p-3.5">Responsável</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-sm">
+                      {movements.map(m => (
+                        <tr key={m.id}>
+                          <td className="p-3.5 text-xs text-slate-400">{formatDateTime(m.data_movimentacao)}</td>
+                          <td className="p-3.5">
+                            <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                              m.tipo === "ENTRADA" ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                            }`}>
+                              {m.tipo === "ENTRADA" ? "ENTRADA (+)" : "SAÍDA VENDA (-)"}
+                            </span>
+                          </td>
+                          <td className="p-3.5 font-semibold text-white">{m.produto_nome}</td>
+                          <td className="p-3.5 font-bold">{m.tipo === "ENTRADA" ? `+${m.quantidade}` : `-${m.quantidade}`}</td>
+                          <td className="p-3.5 text-xs text-slate-300">{m.motivo}</td>
+                          <td className="p-3.5 text-xs text-slate-400">{m.funcionario_nome}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "clientes" && (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-2xl font-bold text-white">Base de Clientes (RF03)</h2>
+                    <p className="text-sm text-slate-400">Mascaramento de CPF aplicado no servidor Node.js (RNF08).</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {currentUser.perfil === "Diretoria" && (
+                      <button onClick={handleToggleCpf} className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200">
+                        {showFullCpf ? "🙈 Ocultar CPFs (LGPD)" : "👁️ Revelar CPFs (Diretoria)"}
+                      </button>
+                    )}
+                    <button onClick={() => setShowClientModal(true)} className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm">
+                      + Novo Cliente
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  placeholder="Filtrar cliente por nome ou jogo favorito..."
+                  value={searchClient}
+                  onChange={e => setSearchClient(e.target.value)}
+                  className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2 text-sm text-white"
+                />
+
+                <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-[11px] uppercase text-slate-400 bg-slate-950/60">
+                        <th className="p-3.5">Nome Completo</th>
+                        <th className="p-3.5">CPF (LGPD)</th>
+                        <th className="p-3.5">Telefone</th>
+                        <th className="p-3.5">E-mail</th>
+                        <th className="p-3.5">TCG Principal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-sm">
+                      {clients
+                        .filter(c => c.nome.toLowerCase().includes(searchClient.toLowerCase()) || (c.jogo_favorito || "").toLowerCase().includes(searchClient.toLowerCase()))
+                        .map(c => (
+                        <tr key={c.id} className="hover:bg-slate-800/40">
+                          <td className="p-3.5 font-bold text-white">{c.nome}</td>
+                          <td className="p-3.5 font-mono text-xs text-amber-400">{c.cpf}</td>
+                          <td className="p-3.5 text-xs text-slate-300">{c.telefone || "-"}</td>
+                          <td className="p-3.5 text-xs text-slate-400">{c.email || "-"}</td>
+                          <td className="p-3.5 text-xs text-indigo-300 font-medium">{c.jogo_favorito || "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "torneios" && (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-2xl font-bold text-white">Gestão de Torneios & Inscrições (RF06 / RF07)</h2>
+                    <p className="text-sm text-slate-400">Persistência nas tabelas <code>torneios</code> e <code>inscricoes_torneio</code>.</p>
+                  </div>
+                  <button onClick={() => setShowTourneyModal(true)} className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm">
+                    + Criar Torneio
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {tournaments.map(t => {
+                    const lotado = t.vagas_ocupadas >= t.vagas_max;
+                    return (
+                      <div key={t.id} className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">{t.jogo} (RD05)</span>
+                            <h3 className="text-lg font-bold text-white">{t.nome}</h3>
+                            <p className="text-xs text-slate-400">{formatDateTime(t.data_evento)} • Inscrição: {formatBRL(t.taxa_inscricao)}</p>
+                          </div>
+                          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                            t.status === "ABERTO" ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                          }`}>
+                            {t.status}
+                          </span>
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-xs font-semibold mb-1">
+                            <span className="text-slate-400">Ocupação de Vagas (RD07)</span>
+                            <span className={lotado ? "text-rose-400" : "text-amber-400"}>
+                              {t.vagas_ocupadas} / {t.vagas_max} {lotado ? "(LOTADO)" : ""}
+                            </span>
+                          </div>
+                          <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                            <div className={`h-full ${lotado ? "bg-rose-500" : "bg-amber-400"}`} style={{ width: `${Math.min(100, (t.vagas_ocupadas / t.vagas_max) * 100)}%` }}></div>
+                          </div>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <select
+                            value={selectedTourneyClient[t.id] || ""}
+                            onChange={e => setSelectedTourneyClient(prev => ({ ...prev, [t.id]: e.target.value }))}
+                            className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                          >
+                            <option value="" disabled>Inscrever cliente manualmente...</option>
+                            {clients.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                          </select>
+                          <button
+                            onClick={() => {
+                              const cid = selectedTourneyClient[t.id];
+                              if (cid) {
+                                handleEnroll(t.id, cid, false);
+                                setSelectedTourneyClient(prev => ({ ...prev, [t.id]: "" }));
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs"
+                          >
+                            Inscrever
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-semibold text-slate-400">Jogadores Confirmados no Banco:</div>
+                          {(!t.inscritos || t.inscritos.length === 0) ? (
+                            <div className="text-xs text-slate-500 italic">Nenhum jogador inscrito ainda.</div>
+                          ) : (
+                            t.inscritos.map(ins => (
+                              <div key={ins.inscricao_id} className="flex items-center justify-between bg-slate-950 px-3 py-2 rounded-lg border border-slate-800 text-xs">
+                                <span className="font-medium text-slate-200">{ins.cliente_nome}</span>
+                                <button onClick={() => handleCancelEnrollment(t.id, ins.cliente_id, false)} className="text-rose-400 hover:text-rose-300 font-semibold">
+                                  Cancelar vaga
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </main>
+
+          {/* MODAIS ADMINISTRATIVOS */}
+          {showProdModal && (
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-2xl">
+                <div className="flex justify-between items-center mb-4">
+                  <h3 className="text-lg font-bold text-white">{editingProd ? "Editar Produto (RF02)" : "Cadastrar Novo Produto (RF02)"}</h3>
+                  <button onClick={() => setShowProdModal(false)} className="text-slate-400 hover:text-white text-xl">&times;</button>
+                </div>
+                <form onSubmit={handleSaveProduct} className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Categoria TCG *</label>
+                      <select value={prodForm.categoria} onChange={e => setProdForm({ ...prodForm, categoria: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+                        <option>Carta Avulsa</option><option>Booster</option><option>Deck</option><option>Acessório</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Jogo Vinculado *</label>
+                      <select value={prodForm.jogo} onChange={e => setProdForm({ ...prodForm, jogo: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+                        <option>Magic: The Gathering</option><option>Pokémon TCG</option><option>Yu-Gi-Oh!</option><option>One Piece Card Game</option><option>Universal TCG</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="col-span-2">
+                      <label className="block text-xs text-slate-400 mb-1">Nome do Produto *</label>
+                      <input type="text" value={prodForm.nome} onChange={e => setProdForm({ ...prodForm, nome: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" required />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">SKU *</label>
+                      <input type="text" disabled={!!editingProd} value={prodForm.sku} onChange={e => setProdForm({ ...prodForm, sku: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white font-mono disabled:opacity-50" required />
+                    </div>
+                  </div>
+                  {prodForm.categoria === "Carta Avulsa" && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs text-slate-400 mb-1">Coleção *</label>
+                        <input type="text" value={prodForm.colecao} onChange={e => setProdForm({ ...prodForm, colecao: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" required />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-amber-400 mb-1">Conservação *</label>
+                        <select value={prodForm.conservacao} onChange={e => setProdForm({ ...prodForm, conservacao: e.target.value })} className="w-full bg-slate-950 border border-amber-400/60 rounded-lg px-3 py-2 text-sm text-white">
+                          <option>NM - Near Mint</option><option>SP - Slightly Played</option><option>MP - Moderately Played</option><option>HP - Heavily Played</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Preço (R$) *</label>
+                      <input type="number" step="0.01" min="0.01" value={prodForm.preco} onChange={e => setProdForm({ ...prodForm, preco: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" required />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">{editingProd ? "Estoque Atual" : "Estoque Inicial *"}</label>
+                      <input type="number" min="0" disabled={!!editingProd} value={prodForm.estoque} onChange={e => setProdForm({ ...prodForm, estoque: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white disabled:opacity-50" required />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Alerta Mínimo</label>
+                      <input type="number" min="0" value={prodForm.estoque_minimo} onChange={e => setProdForm({ ...prodForm, estoque_minimo: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-3">
+                    <button type="button" onClick={() => setShowProdModal(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-sm text-slate-300">Cancelar</button>
+                    <button type="submit" className="px-5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm">Salvar no PostgreSQL</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {showEntryModal && (
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6">
+                <h3 className="text-lg font-bold text-white mb-4">Registrar Entrada de Estoque (RF04)</h3>
+                <form onSubmit={handleStockEntry} className="space-y-4">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Produto *</label>
+                    <select value={entryForm.produto_id} onChange={e => setEntryForm({ ...entryForm, produto_id: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+                      {products.map(p => <option key={p.id} value={p.id}>{p.sku} — {p.nome} (Atual: {p.estoque})</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Quantidade a Adicionar *</label>
+                    <input type="number" min="1" value={entryForm.quantidade} onChange={e => setEntryForm({ ...entryForm, quantidade: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" required />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Motivo / Nota Fiscal</label>
+                    <input type="text" value={entryForm.motivo} onChange={e => setEntryForm({ ...entryForm, motivo: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button type="button" onClick={() => setShowEntryModal(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-sm">Cancelar</button>
+                    <button type="submit" className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm">Confirmar Entrada</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* MODAL NOVO CLIENTE (EQUIPE) COM MÁSCARAS */}
+          {showClientModal && (
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6">
+                <h3 className="text-lg font-bold text-white mb-4">Cadastrar Cliente (RF03)</h3>
+                <form onSubmit={handleSaveClient} className="space-y-3">
+                  <input type="text" placeholder="Nome Completo *" value={clientForm.nome} onChange={e => setClientForm({ ...clientForm, nome: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" required />
+                  <div className="grid grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength="14"
+                      placeholder="CPF (000.000.000-00) *"
+                      value={clientForm.cpf}
+                      onChange={e => setClientForm({ ...clientForm, cpf: maskCPF(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white font-mono"
+                      required
+                    />
+                    <input
+                      type="text"
+                      inputMode="tel"
+                      maxLength="15"
+                      placeholder="(11) 90000-0000"
+                      value={clientForm.telefone}
+                      onChange={e => setClientForm({ ...clientForm, telefone: maskPhone(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <input type="email" placeholder="E-mail" value={clientForm.email} onChange={e => setClientForm({ ...clientForm, email: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+                  <select value={clientForm.jogo_favorito} onChange={e => setClientForm({ ...clientForm, jogo_favorito: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+                    <option>Magic: The Gathering</option><option>Pokémon TCG</option><option>Yu-Gi-Oh!</option><option>One Piece Card Game</option>
+                  </select>
+                  <div className="flex justify-end gap-2 pt-3">
+                    <button type="button" onClick={() => setShowClientModal(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-sm">Cancelar</button>
+                    <button type="submit" className="px-4 py-2 rounded-lg bg-amber-400 text-slate-950 font-bold text-sm">Salvar Cliente</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {showTourneyModal && (
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6">
+                <h3 className="text-lg font-bold text-white mb-4">Cadastrar Torneio (RF06)</h3>
+                <form onSubmit={handleCreateTourney} className="space-y-3">
+                  <input type="text" placeholder="Nome do Evento *" value={tourneyForm.nome} onChange={e => setTourneyForm({ ...tourneyForm, nome: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" required />
+                  <select value={tourneyForm.jogo} onChange={e => setTourneyForm({ ...tourneyForm, jogo: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+                    <option>Magic: The Gathering</option><option>Pokémon TCG</option><option>Yu-Gi-Oh!</option><option>One Piece Card Game</option>
+                  </select>
+                  <input type="datetime-local" min={getLocalMinDateTime()} max="2030-12-31T23:59" value={tourneyForm.data_evento} onChange={e => setTourneyForm({ ...tourneyForm, data_evento: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white [color-scheme:dark]" required />
+                  <div className="grid grid-cols-2 gap-3">
+                    <input type="number" min="0" step="0.01" placeholder="Taxa (R$)" value={tourneyForm.taxa_inscricao} onChange={e => setTourneyForm({ ...tourneyForm, taxa_inscricao: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+                    <input type="number" min="2" placeholder="Vagas *" value={tourneyForm.vagas_max} onChange={e => setTourneyForm({ ...tourneyForm, vagas_max: e.target.value })} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" required />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-3">
+                    <button type="button" onClick={() => setShowTourneyModal(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-sm">Cancelar</button>
+                    <button type="submit" className="px-4 py-2 rounded-lg bg-amber-400 text-slate-950 font-bold text-sm">Criar Torneio</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
